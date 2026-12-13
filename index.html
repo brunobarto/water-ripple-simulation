@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Liquid Dot Wave</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    cursor: crosshair;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .hint {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    color: rgba(80, 255, 220, .55); font: 13px/1 system-ui, sans-serif;
+    letter-spacing: .2em; text-transform: uppercase; pointer-events: none;
+    animation: fade 4s ease 3s forwards;
+  }
+  @keyframes fade { to { opacity: 0; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hint">Move &amp; click to make ripples</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W, H, DPR;
+
+  // Grid resolution (x across, z depth)
+  const COLS = 140, ROWS = 70;
+  const N = COLS * ROWS;
+
+  // Water simulation buffers (height field wave equation)
+  let cur  = new Float32Array(N);
+  let prev = new Float32Array(N);
+  const DAMPING = 0.985;
+
+  // Projected screen positions (for mouse hit-testing)
+  const sx = new Float32Array(N), sy = new Float32Array(N), sr = new Float32Array(N);
+
+  const mouse = { x: -9999, y: -9999, px: -9999, py: -9999, down: false, active: false };
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  // ---- Input ----
+  function setPointer(x, y) {
+    mouse.px = mouse.active ? mouse.x : x;
+    mouse.py = mouse.active ? mouse.y : y;
+    mouse.x = x; mouse.y = y; mouse.active = true;
+  }
+  addEventListener('mousemove', e => setPointer(e.clientX, e.clientY));
+  addEventListener('mousedown', e => { mouse.down = true; splash(e.clientX, e.clientY, 90, -14); });
+  addEventListener('mouseup',   () => mouse.down = false);
+  addEventListener('mouseleave', () => mouse.active = false);
+  addEventListener('touchstart', e => {
+    const t = e.touches[0]; setPointer(t.clientX, t.clientY);
+    splash(t.clientX, t.clientY, 90, -14);
+  }, { passive: true });
+  addEventListener('touchmove', e => {
+    const t = e.touches[0]; setPointer(t.clientX, t.clientY);
+  }, { passive: true });
+  addEventListener('touchend', () => mouse.active = false);
+
+  // Push down the water near a screen point
+  function splash(x, y, radius, strength) {
+    const r2 = radius * radius;
+    for (let i = 0; i < N; i++) {
+      const dx = sx[i] - x, dy = sy[i] - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < r2) {
+        const f = 1 - Math.sqrt(d2) / radius;
+        cur[i] += strength * f * f;
+      }
+    }
+  }
+
+  // ---- Water step ----
+  function stepWater() {
+    for (let z = 1; z < ROWS - 1; z++) {
+      const row = z * COLS;
+      for (let x = 1; x < COLS - 1; x++) {
+        const i = row + x;
+        const v = (cur[i - 1] + cur[i + 1] + cur[i - COLS] + cur[i + COLS]) * 0.5 - prev[i];
+        prev[i] = v * DAMPING;
+      }
+    }
+    const t = prev; prev = cur; cur = t;
+  }
+
+  // ---- Render ----
+  let time = 0;
+  function frame() {
+    time += 0.012;
+
+    // Mouse wake: disturb along the movement path
+    if (mouse.active) {
+      const dx = mouse.x - mouse.px, dy = mouse.y - mouse.py;
+      const speed = Math.min(Math.hypot(dx, dy), 60);
+      if (speed > 0.5) splash(mouse.x, mouse.y, 55, -speed * 0.09);
+      if (mouse.down)  splash(mouse.x, mouse.y, 40, -1.5);
+      mouse.px = mouse.x; mouse.py = mouse.y;
+    }
+
+    stepWater();
+    stepWater();
+
+    // Trail-fade background for a soft liquid glow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, 0, W, H);
+
+    const horizon = H * 0.18;
+    const focal = H * 0.9;
+    const camH = 2.2;
+    const spanX = 9;
+
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (let z = ROWS - 1; z >= 0; z--) {        // far to near
+      const depth = 1.2 + (z / (ROWS - 1)) * 14;  // world z
+      const fog = Math.pow(1 - z / (ROWS - 1), 1.4);
+      for (let x = 0; x < COLS; x++) {
+        const i = z * COLS + x;
+        const wx = (x / (COLS - 1) - 0.5) * spanX * (1 + depth * 0.18);
+
+        // Ambient flowing dunes (like the original image)
+        let wy =
+          Math.sin(wx * 0.45 + time * 1.1 + depth * 0.25) * 0.55 +
+          Math.sin(depth * 0.35 - time * 0.8 + wx * 0.15) * 0.75 +
+          Math.cos(wx * 0.9 - depth * 0.5 + time * 0.6) * 0.25;
+
+        // Liquid ripple contribution
+        const ripple = cur[i];
+        wy += ripple * 0.06;
+
+        const scale = focal / depth;
+        const px = W / 2 + wx * scale;
+        const py = horizon + (camH - wy * 0.6) * scale * 0.55;
+
+        sx[i] = px; sy[i] = py;
+        if (px < -10 || px > W + 10 || py < -10 || py > H + 10) continue;
+
+        const r = Math.max(0.4, scale * 0.028);
+        sr[i] = r;
+
+        // Color: teal, brighter on crests and ripples
+        const crest = Math.max(0, wy) * 0.35 + Math.min(Math.abs(ripple) * 0.04, 0.8);
+        const a = Math.min(1, (0.15 + crest) * fog * 1.6 + 0.05);
+        const g = 200 + Math.min(55, crest * 80) | 0;
+        const b = 180 + Math.min(75, crest * 90) | 0;
+        const rr = Math.min(180, Math.abs(ripple) * 6) | 0; // whitish foam on strong ripples
+
+        ctx.fillStyle = `rgba(${rr},${g},${b},${a})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, r * 1.35, r * 0.75, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    requestAnimationFrame(frame);
+  }
+
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
